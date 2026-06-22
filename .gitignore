@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.log
+backups/
+invoices/
+prisma/*.db
+.DS_Store
+coverage/
