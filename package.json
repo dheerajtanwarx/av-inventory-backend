@@ -6,9 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-
-   "build": "prisma generate && tsc && cp generated/prisma",
-    "start": "node dist/src/server.js",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "prisma:generate": "prisma generate",
