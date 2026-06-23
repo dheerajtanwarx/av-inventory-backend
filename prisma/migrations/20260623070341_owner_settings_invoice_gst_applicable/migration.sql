@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "Branch" ADD COLUMN     "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+
+-- AlterTable
+ALTER TABLE "Invoice" ADD COLUMN     "gstApplicable" BOOLEAN NOT NULL DEFAULT true;

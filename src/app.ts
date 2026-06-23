@@ -4,6 +4,8 @@ import cors from "cors";
 import helmet from "helmet";
 import { authRouter } from "./modules/auth.routes.js";
 import { settingsRouter } from "./modules/settings.routes.js";
+import { usersRouter } from "./modules/users.routes.js";
+import { backupRouter } from "./modules/backup.routes.js";
 import { productsRouter } from "./modules/products.routes.js";
 import { referenceRouter } from "./modules/reference.routes.js";
 import { suppliersRouter } from "./modules/suppliers.routes.js";
@@ -15,12 +17,17 @@ import { invoicesRouter } from "./modules/invoices.routes.js";
 import { storefrontRouter } from "./modules/storefront.routes.js";
 import { notificationsRouter } from "./modules/notifications.routes.js";
 import { reportsRouter } from "./modules/reports.routes.js";
+import { dashboardRouter } from "./modules/dashboard.routes.js";
 import { returnsRouter } from "./modules/returns.routes.js";
 import { auditRouter } from "./modules/audit.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 
 export function createApp() {
   const app = express();
+
+  // Trust the first proxy hop (Next.js rewrite / reverse proxy) so the real
+  // client IP from X-Forwarded-For is used for rate limiting, not the proxy's.
+  app.set("trust proxy", 1);
 
   app.use(helmet());
   app.use(cors());
@@ -33,6 +40,8 @@ export function createApp() {
   //   /api/invoices, /api/transfers, /api/reports, /api/returns
   app.use("/api/auth", authRouter);
   app.use("/api/settings", settingsRouter);
+  app.use("/api/users", usersRouter);
+  app.use("/api/backup", backupRouter);
   app.use("/api/products", productsRouter);
   app.use("/api/suppliers", suppliersRouter);
   app.use("/api/purchases", purchasesRouter);
@@ -42,6 +51,7 @@ export function createApp() {
   app.use("/api/invoices", invoicesRouter);
   app.use("/api/notifications", notificationsRouter);
   app.use("/api/reports", reportsRouter);
+  app.use("/api/dashboard", dashboardRouter);
   app.use("/api/returns", returnsRouter);
   app.use("/api/audit", auditRouter);
   app.use("/api/storefront", storefrontRouter); // website integration (x-api-key)

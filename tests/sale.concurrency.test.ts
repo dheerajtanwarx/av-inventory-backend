@@ -137,11 +137,13 @@ describe("createSale concurrency", () => {
       expect(persistedOrders).toBe(STARTING_STOCK);
 
       // Invoice numbers: 5 distinct, well-formed, no collision under concurrency.
+      // Format is the owner-configured prefix + financial year + "/" + sequence
+      // (default prefix "INV-"), e.g. "INV-2026-27/000046".
       const invoices = await prisma.invoice.findMany({ where: { orderId: { in: createdOrderIds } }, select: { invoiceNumber: true } });
       const numbers = invoices.map((i) => i.invoiceNumber);
       expect(numbers.length).toBe(STARTING_STOCK);
       expect(new Set(numbers).size).toBe(STARTING_STOCK); // all unique
-      for (const n of numbers) expect(n).toMatch(/^INV-\d{4}-\d{2}-\d{6}$/);
+      for (const n of numbers) expect(n).toMatch(/^INV-\d{4}-\d{2}\/\d{6}$/);
     },
     30000,
   );

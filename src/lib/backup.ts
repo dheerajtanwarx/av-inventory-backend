@@ -39,6 +39,31 @@ export async function runBackup(): Promise<string> {
   return outFile;
 }
 
+export interface BackupInfo {
+  lastBackupAt: string | null; // ISO timestamp of the newest dump, or null
+  lastBackupFile: string | null;
+  lastBackupBytes: number | null;
+  count: number;
+}
+
+/** Inspect the backup directory: when the last dump ran and how many exist. */
+export async function lastBackupInfo(): Promise<BackupInfo> {
+  const files = await readdir(env.backupDir).catch(() => [] as string[]);
+  const dumps = files.filter((f) => f.endsWith(".dump"));
+  let newest: { file: string; mtimeMs: number; size: number } | null = null;
+  for (const f of dumps) {
+    const s = await stat(path.join(env.backupDir, f)).catch(() => null);
+    if (!s) continue;
+    if (!newest || s.mtimeMs > newest.mtimeMs) newest = { file: f, mtimeMs: s.mtimeMs, size: s.size };
+  }
+  return {
+    lastBackupAt: newest ? new Date(newest.mtimeMs).toISOString() : null,
+    lastBackupFile: newest?.file ?? null,
+    lastBackupBytes: newest?.size ?? null,
+    count: dumps.length,
+  };
+}
+
 async function pruneOld() {
   const cutoff = Date.now() - env.backupRetentionDays * 24 * 60 * 60 * 1000;
   const files = await readdir(env.backupDir).catch(() => [] as string[]);

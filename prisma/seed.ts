@@ -5,7 +5,12 @@
 import { PrismaClient, Prisma, Role, BranchType, StockItemType, LedgerReason } from "@prisma/client";
 import { hashPassword } from "../src/lib/auth.js";
 import { postLedgerEntry } from "../src/lib/ledger.js";
-import { SETTING_KEYS, DEFAULT_GST_RATE_FALLBACK } from "../src/lib/settings.js";
+import {
+  SETTING_KEYS,
+  DEFAULT_GST_RATE_FALLBACK,
+  DEFAULT_INVOICE_PREFIX,
+  DEFAULT_INVOICE_START_NUMBER,
+} from "../src/lib/settings.js";
 import { env } from "../src/lib/env.js";
 
 const prisma = new PrismaClient();
@@ -36,12 +41,34 @@ async function main() {
     await prisma.branch.upsert({ where: { code: b.code }, update: {}, create: b });
   }
 
-  // Owner-editable defaults. These can be changed at runtime via /api/settings.
+  // Owner-editable defaults. These can be changed at runtime via /api/settings
+  // (the Owner-only Settings page). upsert with update:{} keeps existing values
+  // on re-seed — only missing keys are created.
   const defaults: Array<{ key: string; value: string }> = [
+    // Feature toggles
     { key: SETTING_KEYS.RETURNS_ENABLED, value: "false" },
-    { key: SETTING_KEYS.DEFAULT_GST_RATE, value: String(DEFAULT_GST_RATE_FALLBACK) },
-    { key: SETTING_KEYS.BUSINESS_STATE_CODE, value: env.businessStateCode },
+    { key: SETTING_KEYS.BELOW_COST_WARNING_ENABLED, value: "true" },
+    { key: SETTING_KEYS.ONLINE_ORDER_NOTIFICATION_ENABLED, value: "true" },
+    // Business details
+    { key: SETTING_KEYS.BUSINESS_NAME, value: env.businessName },
+    { key: SETTING_KEYS.BUSINESS_ADDRESS, value: "" },
+    { key: SETTING_KEYS.BUSINESS_PHONE, value: "" },
+    { key: SETTING_KEYS.BUSINESS_EMAIL, value: "" },
     { key: SETTING_KEYS.BUSINESS_GSTIN, value: env.businessGstin },
+    { key: SETTING_KEYS.BUSINESS_PAN, value: "" },
+    { key: SETTING_KEYS.BUSINESS_STATE_CODE, value: env.businessStateCode },
+    { key: SETTING_KEYS.INVOICE_FOOTER_TEXT, value: "Thank you for your business." },
+    // Tax / GST
+    { key: SETTING_KEYS.GST_ENABLED_SALES, value: "true" },
+    { key: SETTING_KEYS.GST_ENABLED_PURCHASES, value: "true" },
+    { key: SETTING_KEYS.DEFAULT_GST_RATE, value: String(DEFAULT_GST_RATE_FALLBACK) },
+    { key: SETTING_KEYS.DEFAULT_HSN_CODE, value: "6204" },
+    // Invoice settings
+    { key: SETTING_KEYS.INVOICE_PREFIX, value: DEFAULT_INVOICE_PREFIX },
+    { key: SETTING_KEYS.INVOICE_START_NUMBER, value: String(DEFAULT_INVOICE_START_NUMBER) },
+    { key: SETTING_KEYS.INVOICE_SHOW_LOGO, value: "true" },
+    { key: SETTING_KEYS.INVOICE_SHOW_HSN, value: "true" },
+    { key: SETTING_KEYS.INVOICE_SHOW_DISCOUNT, value: "false" },
   ];
   for (const s of defaults) {
     await prisma.setting.upsert({ where: { key: s.key }, update: {}, create: s });

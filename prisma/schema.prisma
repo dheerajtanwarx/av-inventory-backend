@@ -152,6 +152,7 @@ model Branch {
   type      BranchType
   isActive  Boolean    @default(true)
   createdAt DateTime   @default(now())
+  updatedAt DateTime   @default(now()) @updatedAt
 
   orders Order[]
 }
@@ -455,6 +456,10 @@ model Invoice {
   order        Order        @relation(fields: [orderId], references: [id])
   orderId      String       @unique
   gstTreatment GstTreatment
+  /// False when GST was disabled for sales at the time of issue: the invoice is
+  /// a "Bill of Supply" with zero tax. Captured per-invoice so historical
+  /// invoices keep rendering correctly even if the GST toggle is later flipped.
+  gstApplicable Boolean     @default(true)
   sellerGstin  String?
   buyerGstin   String?
   taxableValue Decimal      @db.Decimal(14, 2)

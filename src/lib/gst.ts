@@ -1,18 +1,18 @@
 import { Prisma, GstTreatment } from "@prisma/client";
-import { env } from "./env.js";
 
 const D = Prisma.Decimal;
 type Decimal = Prisma.Decimal;
 
 /**
- * Intra-state (same state as the business) -> CGST + SGST split.
- * Inter-state -> IGST. Determined by comparing GST state codes.
+ * Intra-state (buyer in the same state as the business) -> CGST + SGST split.
+ * Inter-state -> IGST. Pure comparison of the two GST state codes; the business
+ * state comes from settings (see lib/settings.ts getGstContext), never env.
+ * An empty/unknown buyer state is treated as the business state (intra-state).
  */
-export function treatmentFor(buyerStateCode?: string | null): GstTreatment {
-  const buyer = (buyerStateCode ?? env.businessStateCode).trim();
-  return buyer === env.businessStateCode
-    ? GstTreatment.INTRA_STATE
-    : GstTreatment.INTER_STATE;
+export function treatmentFor(businessStateCode: string, buyerStateCode?: string | null): GstTreatment {
+  const business = businessStateCode.trim();
+  const buyer = (buyerStateCode ?? "").trim() || business;
+  return buyer === business ? GstTreatment.INTRA_STATE : GstTreatment.INTER_STATE;
 }
 
 export interface LineTax {

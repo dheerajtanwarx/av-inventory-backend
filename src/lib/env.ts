@@ -31,6 +31,9 @@ export const env = {
   backupPgContainer: process.env.BACKUP_PG_CONTAINER ?? "av_inventory_db",
 
   invoiceDir: process.env.INVOICE_DIR ?? "./invoices",
+  // Owner-uploaded assets (business logo) live here and are referenced by path
+  // from the Setting store.
+  uploadsDir: process.env.UPLOADS_DIR ?? "./uploads",
 
   // Shared secret the storefront (website) sends as `x-api-key` for the
   // server-to-server integration endpoints.

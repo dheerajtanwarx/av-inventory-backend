@@ -7,6 +7,7 @@ import { createSale } from "../lib/sales.js";
 import { reserveCart, releaseCart } from "../lib/reservations.js";
 import { summarize } from "../lib/payments.js";
 import { notifyOwner } from "../lib/notify.js";
+import { onlineOrderNotificationEnabled } from "../lib/settings.js";
 import { badRequest, notFound } from "../lib/errors.js";
 
 /**
@@ -160,14 +161,17 @@ storefrontRouter.post("/orders", async (req, res) => {
     lines,
   });
 
-  // Fire owner notification (outside the stock transaction — sale is committed).
-  const itemCount = lines.reduce((s, l) => s + Number(l.quantity), 0);
-  await notifyOwner({
-    type: "ONLINE_ORDER",
-    title: "New online order",
-    body: `${input.customer.name} ordered ${itemCount} item(s) online — ₹${sale.grandTotal} (${sale.orderNumber}).`,
-    metadata: { orderId: sale.orderId, orderNumber: sale.orderNumber, grandTotal: sale.grandTotal, skus },
-  }).catch((e) => console.error("notifyOwner failed:", e));
+  // Fire owner notification (outside the stock transaction — sale is committed),
+  // unless the owner has switched online-order notifications off in settings.
+  if (await onlineOrderNotificationEnabled()) {
+    const itemCount = lines.reduce((s, l) => s + Number(l.quantity), 0);
+    await notifyOwner({
+      type: "ONLINE_ORDER",
+      title: "New online order",
+      body: `${input.customer.name} ordered ${itemCount} item(s) online — ₹${sale.grandTotal} (${sale.orderNumber}).`,
+      metadata: { orderId: sale.orderId, orderNumber: sale.orderNumber, grandTotal: sale.grandTotal, skus },
+    }).catch((e) => console.error("notifyOwner failed:", e));
+  }
 
   res.status(201).json({
     order: {

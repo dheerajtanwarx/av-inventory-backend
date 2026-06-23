@@ -4,10 +4,9 @@ import { prisma, type Tx } from "./prisma.js";
 import { postLedgerEntry } from "./ledger.js";
 import { computeLineTax } from "./gst.js";
 import { summarize, type PaymentStatus } from "./payments.js";
-import { getDefaultGstRate, getSetting, SETTING_KEYS } from "./settings.js";
+import { getGstContext, getInvoiceConfig, belowCostWarningEnabled, type InvoiceConfig } from "./settings.js";
 import { renderAndStoreInvoicePdf } from "./invoicePdf.js";
 import { checkLowStock } from "./lowstock.js";
-import { env } from "./env.js";
 import { audit } from "./audit.js";
 import { badRequest, notFound } from "./errors.js";
 
@@ -24,13 +23,21 @@ function financialYear(d = new Date()): string {
  * Gapless, sequential invoice number for the financial year. MUST run inside
  * the sale transaction: the UPDATE takes a row lock (concurrent sales serialize)
  * and a rolled-back sale reverts the increment, so numbers never skip or clash.
+ *
+ * The number is composed from the owner-configured prefix + the financial year +
+ * the zero-padded sequence, e.g. prefix "AVC/" => "AVC/2026-27/000001". The
+ * configured start number seeds each financial year's counter on first use
+ * (lastNumber = startNumber - 1), so the year's first invoice equals it. The
+ * counter resets per year, so numbering stays gapless within each FY and the
+ * static prefix keeps working across April rollovers.
  */
-async function nextInvoiceNumber(tx: Tx, fy: string): Promise<string> {
-  await tx.$executeRaw`INSERT INTO "InvoiceCounter" ("financialYear","lastNumber") VALUES (${fy}, 0) ON CONFLICT ("financialYear") DO NOTHING`;
+async function nextInvoiceNumber(tx: Tx, fy: string, cfg: InvoiceConfig): Promise<string> {
+  const seed = Math.max(0, cfg.startNumber - 1);
+  await tx.$executeRaw`INSERT INTO "InvoiceCounter" ("financialYear","lastNumber") VALUES (${fy}, ${seed}) ON CONFLICT ("financialYear") DO NOTHING`;
   const rows = await tx.$queryRaw<{ lastNumber: number }[]>`
     UPDATE "InvoiceCounter" SET "lastNumber" = "lastNumber" + 1 WHERE "financialYear" = ${fy} RETURNING "lastNumber"
   `;
-  return `INV-${fy}-${String(rows[0]!.lastNumber).padStart(6, "0")}`;
+  return `${cfg.prefix}${fy}/${String(rows[0]!.lastNumber).padStart(6, "0")}`;
 }
 
 export interface SaleLineInput {
@@ -147,6 +154,10 @@ export async function quoteSale(
 ): Promise<SaleLineResult[]> {
   if (!lines?.length) throw badRequest("Nothing to quote");
   const vById = await loadVariants(lines.map((l) => l.variantId));
+  // The below-cost warning is an owner-toggleable hint. When off, the POS quote
+  // reports belowCost=false so no warning shows; the true figure is still
+  // recorded on the order line at sale time for owner margin reports.
+  const warnBelowCost = await belowCostWarningEnabled();
 
   return lines.map((l) => {
     const v = vById.get(l.variantId);
@@ -160,7 +171,7 @@ export async function quoteSale(
       finalPrice: finalPrice.toString(),
       discountAmount: (diff.greaterThan(0) ? diff : new D(0)).toString(),
       discountApplied: diff.greaterThan(0),
-      belowCost: finalPrice.lessThan(v.costPrice), // computed here; cost not returned
+      belowCost: warnBelowCost && finalPrice.lessThan(v.costPrice), // computed here; cost not returned
     };
   });
 }
@@ -198,12 +209,15 @@ export async function createSale(input: CreateSaleInput): Promise<CreateSaleResu
     if (new D(l.quantity).lessThanOrEqualTo(0)) throw badRequest("Quantity must be positive");
   }
 
-  // Resolve GST inputs once (settings reads are async, do them before the tx).
-  const businessState = (await getSetting(SETTING_KEYS.BUSINESS_STATE_CODE)) ?? env.businessStateCode;
-  const sellerGstin = (await getSetting(SETTING_KEYS.BUSINESS_GSTIN)) || null;
-  const defaultRate = await getDefaultGstRate();
-  const buyerState = (input.customerStateCode ?? "").trim() || businessState;
-  const treatment = buyerState === businessState ? GstTreatment.INTRA_STATE : GstTreatment.INTER_STATE;
+  // Resolve GST + invoice config once (settings reads are async, do them before
+  // the tx). Business state vs buyer state drives CGST+SGST (intra) vs IGST
+  // (inter). When GST is disabled for sales, the invoice is a zero-tax Bill of
+  // Supply: no rate is applied and gstApplicable is recorded false.
+  const gst = await getGstContext();
+  const invoiceCfg = await getInvoiceConfig();
+  const sellerGstin = gst.gstEnabled ? gst.sellerGstin : null;
+  const buyerState = (input.customerStateCode ?? "").trim() || gst.businessStateCode;
+  const treatment = buyerState === gst.businessStateCode ? GstTreatment.INTRA_STATE : GstTreatment.INTER_STATE;
 
   // Lock per-variant rows in a stable order to avoid deadlocks.
   const sortedLines = [...input.lines].sort((a, b) => a.variantId.localeCompare(b.variantId));
@@ -230,7 +244,8 @@ export async function createSale(input: CreateSaleInput): Promise<CreateSaleResu
         const belowCost = finalPrice.lessThan(v.costPrice);
 
         // GST: product override rate, else business default; split by treatment.
-        const rate = v.product.gstRate ?? defaultRate;
+        // When GST is off for sales, the line is taxed at 0% (Bill of Supply).
+        const rate = gst.gstEnabled ? v.product.gstRate ?? gst.defaultRate : new D(0);
         const tax = computeLineTax(lineSubtotal, rate, treatment);
 
         subtotal = subtotal.add(lineSubtotal);
@@ -345,12 +360,13 @@ export async function createSale(input: CreateSaleInput): Promise<CreateSaleResu
       // Every confirmed sale produces an invoice record (GST split applied).
       // The number is gapless + sequential per financial year, allocated under
       // a row lock inside this transaction.
-      const invoiceNumber = await nextInvoiceNumber(tx, financialYear());
+      const invoiceNumber = await nextInvoiceNumber(tx, financialYear(), invoiceCfg);
       const invoice = await tx.invoice.create({
         data: {
           invoiceNumber,
           orderId: order.id,
           gstTreatment: treatment,
+          gstApplicable: gst.gstEnabled,
           sellerGstin,
           taxableValue: subtotal,
           cgstTotal,

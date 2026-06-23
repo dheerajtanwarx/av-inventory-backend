@@ -2,7 +2,7 @@ import { Router } from "express";
 import { readFile } from "node:fs/promises";
 import { prisma } from "../lib/prisma.js";
 import { authenticate } from "../middleware/auth.js";
-import { loadInvoiceForPdf, renderInvoicePdf } from "../lib/invoicePdf.js";
+import { loadInvoiceForPdf, renderInvoicePdfById } from "../lib/invoicePdf.js";
 import { summarize } from "../lib/payments.js";
 import { notFound } from "../lib/errors.js";
 
@@ -88,9 +88,10 @@ invoicesRouter.get("/:id/pdf", async (req, res) => {
   if (inv.pdfPath) {
     pdf = await readFile(inv.pdfPath).catch(() => null); // regenerate if the file is gone
   }
-  if (!pdf) pdf = await renderInvoicePdf(inv);
+  if (!pdf) pdf = await renderInvoicePdfById(inv);
 
+  const safeName = inv.invoiceNumber.replace(/[\\/]/g, "_");
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `inline; filename="${inv.invoiceNumber}.pdf"`);
+  res.setHeader("Content-Disposition", `inline; filename="${safeName}.pdf"`);
   res.send(pdf);
 });
