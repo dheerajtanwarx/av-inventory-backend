@@ -1,17 +1,3 @@
-// ============================================================================
-//  AV Creation — Inventory Service  ·  Prisma schema PROPOSAL (Step 1)
-//  Review this before migrations are generated. Nothing is migrated yet.
-//
-//  Design pillars:
-//   1. Stock is NEVER stored as a mutable number. StockLedger is append-only;
-//      StockBalance is a derived cache kept in the same transaction as the
-//      ledger insert and is fully rebuildable from the ledger.
-//   2. Cost price lives apart from selling prices so margin is always known.
-//   3. Order status and payment status are independent.
-//   4. Every sale carries an idempotencyKey for offline-resilient POS sync.
-//   5. Returns are fully modelled but gated behind a Setting (off by default).
-// ============================================================================
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -21,96 +7,20 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// ---------------------------------------------------------------------------
-//  Enums
-// ---------------------------------------------------------------------------
-
-enum Role {
-  OWNER
-  STAFF
-}
-
-/// A branch is a record-keeping LABEL only (a shop or the website). It owns
-/// NO stock — stock is one global pool per item. Orders reference a branch
-/// purely to say where the sale happened.
-enum BranchType {
-  PHYSICAL
-  ONLINE
-}
-
-/// What kind of thing a ledger movement applies to.
-enum StockItemType {
-  RAW_MATERIAL
-  VARIANT // finished sellable product variant
-}
-
-/// Why a stock movement happened. Drives the append-only ledger.
-enum LedgerReason {
-  PURCHASE
-  PRODUCTION_CONSUME // raw material consumed by manufacturing
-  PRODUCTION_OUTPUT  // finished goods produced by manufacturing
-  SALE
-  RESERVATION_HOLD    // online cart hold (negative available)
-  RESERVATION_RELEASE // hold expired / released
-  RETURN_IN           // goods coming back (returns feature)
-  ADJUSTMENT          // manual stock-take correction (owner only, audited)
-}
-
-enum SalesChannel {
-  ONLINE
-  POS
-  WHOLESALE
-}
-
-enum OrderStatus {
-  DRAFT
-  CONFIRMED
-  FULFILLED
-  CANCELLED
-}
-
-// Payment status is NOT an enum column on Order — it is DERIVED from the
-// append-only Payment records (see lib/payments.ts): total paid = SUM(payments),
-// balance = grandTotal − paid, status = UNPAID / PARTIAL / PAID.
-
-enum PaymentMethod {
-  CASH
-  UPI
-  CARD
-  BANK_TRANSFER
-}
-
-enum GstTreatment {
-  INTRA_STATE // CGST + SGST
-  INTER_STATE // IGST
-}
-
-enum ReturnStatus {
-  REQUESTED
-  APPROVED
-  COMPLETED
-  REJECTED
-}
-
-// ---------------------------------------------------------------------------
-//  Users, audit, settings
-// ---------------------------------------------------------------------------
-
 model User {
-  id           String   @id @default(cuid())
-  name         String
-  email        String   @unique
-  passwordHash String
-  role         Role     @default(STAFF)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  ledgerEntries   StockLedger[]
-  orders          Order[]
-  approvedDiscounts OrderLine[] @relation("DiscountApprover")
-  auditLogs       AuditLog[]
-  payments        Payment[]
+  id                String        @id @default(cuid())
+  name              String
+  email             String        @unique
+  passwordHash      String
+  role              Role          @default(STAFF)
+  isActive          Boolean       @default(true)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  auditLogs         AuditLog[]
+  orders            Order[]
+  approvedDiscounts OrderLine[]   @relation("DiscountApprover")
+  payments          Payment[]
+  ledgerEntries     StockLedger[]
 
   @@index([role])
 }
@@ -125,52 +35,42 @@ model Setting {
 /// Generic who-did-what trail. entity + entityId point at the affected row.
 model AuditLog {
   id        String   @id @default(cuid())
-  actor     User?    @relation(fields: [actorId], references: [id])
   actorId   String?
-  action    String   // e.g. "ORDER_CREATE", "DISCOUNT_BELOW_COST", "STOCK_ADJUST"
-  entity    String   // table name
+  action    String
+  entity    String
   entityId  String
-  metadata  Json?    // before/after snapshot or extra context
+  metadata  Json?
   createdAt DateTime @default(now())
+  actor     User?    @relation(fields: [actorId], references: [id])
 
   @@index([entity, entityId])
   @@index([actorId])
   @@index([createdAt])
 }
 
-// ---------------------------------------------------------------------------
-//  Branches  (LABEL ONLY — no stock)
-// ---------------------------------------------------------------------------
-
 /// A shop or the website. Referenced by orders/invoices for record-keeping.
 /// Owns NO stock: finished-goods and raw-material stock are single global
 /// pools derived from the append-only StockLedger.
 model Branch {
   id        String     @id @default(cuid())
-  name      String // "Shop-1", "Online"
-  code      String     @unique // "SH1", "ONLINE"
+  name      String
+  code      String     @unique
   type      BranchType
   isActive  Boolean    @default(true)
   createdAt DateTime   @default(now())
   updatedAt DateTime   @default(now()) @updatedAt
-
-  orders Order[]
+  orders    Order[]
 }
 
-// ---------------------------------------------------------------------------
-//  Catalog: raw materials, products, variants, bill of materials
-// ---------------------------------------------------------------------------
-
 model RawMaterial {
-  id           String   @id @default(cuid())
-  name         String
-  unit         String   // "meter", "kg", "piece"
-  hsnCode      String?
-  reorderLevel Decimal  @default(0) @db.Decimal(14, 3)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
+  id            String         @id @default(cuid())
+  name          String
+  unit          String
+  hsnCode       String?
+  reorderLevel  Decimal        @default(0) @db.Decimal(14, 3)
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
   bomLines      BomLine[]
   purchaseLines PurchaseLine[]
 
@@ -178,20 +78,19 @@ model RawMaterial {
 }
 
 model Product {
-  id          String   @id @default(cuid())
+  id          String           @id @default(cuid())
   name        String
   description String?
-  category    String?  // e.g. "Bridal Lehenga", "Lugdi"
-  hsnCode     String   // GST classification (variants inherit unless overridden)
+  category    String?
+  hsnCode     String
   /// Optional per-product GST rate (%) override. NULL => use the business
   /// default from Setting `default_gst_rate`. Lets you sell some items at 5%
   /// and others at 12% while still having one configurable default.
-  gstRate     Decimal? @db.Decimal(5, 2)
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  variants ProductVariant[]
+  gstRate     Decimal?         @db.Decimal(5, 2)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  variants    ProductVariant[]
 
   @@index([name])
   @@index([category])
@@ -199,31 +98,27 @@ model Product {
 
 /// The sellable unit. Carries pricing, barcode payload, reorder threshold.
 model ProductVariant {
-  id            String  @id @default(cuid())
-  product       Product @relation(fields: [productId], references: [id])
-  productId     String
-  sku           String  @unique
+  id                String            @id @default(cuid())
+  productId         String
+  sku               String            @unique
   /// Stable code encoded into the printed QR/barcode; POS scans this to look up.
-  barcode       String  @unique @default(cuid())
-  name          String? // e.g. "Red / Free size"
-  attributes    Json?   // { color: "red", size: "free" }
-  hsnCodeOverride String?
-
-  // Pricing — cost kept separate from selling prices so margin is calculable.
-  costPrice      Decimal @db.Decimal(12, 2)
-  wholesalePrice Decimal @db.Decimal(12, 2)
-  retailPrice    Decimal @db.Decimal(12, 2)
-
-  reorderLevel Decimal @default(0) @db.Decimal(14, 3)
-  isActive     Boolean @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  bom          BomLine[]
-  purchaseLines PurchaseLine[]
-  orderLines   OrderLine[]
+  barcode           String            @unique @default(cuid())
+  name              String?
+  attributes        Json?
+  hsnCodeOverride   String?
+  costPrice         Decimal           @db.Decimal(12, 2)
+  wholesalePrice    Decimal           @db.Decimal(12, 2)
+  retailPrice       Decimal           @db.Decimal(12, 2)
+  reorderLevel      Decimal           @default(0) @db.Decimal(14, 3)
+  isActive          Boolean           @default(true)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  bom               BomLine[]
+  orderLines        OrderLine[]
+  product           Product           @relation(fields: [productId], references: [id])
   productionOutputs ProductionOrder[]
-  reservations Reservation[]
+  purchaseLines     PurchaseLine[]
+  reservations      Reservation[]
 
   @@index([productId])
 }
@@ -231,38 +126,34 @@ model ProductVariant {
 /// Recipe: how much raw material one finished variant consumes in manufacturing.
 model BomLine {
   id            String         @id @default(cuid())
-  variant       ProductVariant @relation(fields: [variantId], references: [id])
   variantId     String
-  rawMaterial   RawMaterial    @relation(fields: [rawMaterialId], references: [id])
   rawMaterialId String
-  quantity      Decimal        @db.Decimal(14, 3) // consumed per 1 produced unit
+  quantity      Decimal        @db.Decimal(14, 3)
+  rawMaterial   RawMaterial    @relation(fields: [rawMaterialId], references: [id])
+  variant       ProductVariant @relation(fields: [variantId], references: [id])
 
   @@unique([variantId, rawMaterialId])
 }
-
-// ---------------------------------------------------------------------------
-//  Stock: append-only ledger  +  derived balance cache
-// ---------------------------------------------------------------------------
 
 /// THE source of truth. One immutable row per stock movement.
 /// itemType + itemId is polymorphic (RawMaterial or ProductVariant).
 /// Stock is GLOBAL — there is no location dimension. The branch where a sale
 /// happened lives on the Order, never here.
 model StockLedger {
-  id         String        @id @default(cuid())
-  itemType   StockItemType
-  itemId     String
+  id            String        @id @default(cuid())
+  itemType      StockItemType
+  itemId        String
   /// Signed change. +in / -out. Decimal to support meters/kg of raw material.
-  quantityDelta Decimal    @db.Decimal(14, 3)
-  reason     LedgerReason
+  quantityDelta Decimal       @db.Decimal(14, 3)
+  reason        LedgerReason
   /// Back-reference to the document that caused this movement.
-  refType    String?       // "Purchase" | "ProductionOrder" | "Order" | "Return"
-  refId      String?
-  unitCost   Decimal?      @db.Decimal(12, 2) // captured for valuation on inbound movements
-  note       String?
-  createdBy  User?         @relation(fields: [createdById], references: [id])
-  createdById String?
-  createdAt  DateTime      @default(now())
+  refType       String?
+  refId         String?
+  unitCost      Decimal?      @db.Decimal(12, 2)
+  note          String?
+  createdById   String?
+  createdAt     DateTime      @default(now())
+  createdBy     User?         @relation(fields: [createdById], references: [id])
 
   @@index([itemType, itemId])
   @@index([refType, refId])
@@ -283,36 +174,30 @@ model StockBalance {
   @@unique([itemType, itemId])
 }
 
-// ---------------------------------------------------------------------------
-//  Procurement
-// ---------------------------------------------------------------------------
-
 model Supplier {
-  id        String   @id @default(cuid())
+  id        String     @id @default(cuid())
   name      String
   phone     String?
   email     String?
   gstin     String?
-  stateCode String?  // for inbound GST if needed later
+  stateCode String?
   address   String?
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
   purchases Purchase[]
 
   @@index([name])
 }
 
 model Purchase {
-  id         String    @id @default(cuid())
-  supplier   Supplier  @relation(fields: [supplierId], references: [id])
+  id         String         @id @default(cuid())
   supplierId String
-  invoiceNo  String?   // supplier's bill number
+  invoiceNo  String?
   notes      String?
-  totalCost  Decimal   @db.Decimal(14, 2)
-  createdAt  DateTime  @default(now())
-
-  lines PurchaseLine[]
+  totalCost  Decimal        @db.Decimal(14, 2)
+  createdAt  DateTime       @default(now())
+  supplier   Supplier       @relation(fields: [supplierId], references: [id])
+  lines      PurchaseLine[]
 
   @@index([supplierId])
 }
@@ -320,78 +205,58 @@ model Purchase {
 /// A purchase line is either raw material OR a ready-made finished variant.
 model PurchaseLine {
   id            String          @id @default(cuid())
-  purchase      Purchase        @relation(fields: [purchaseId], references: [id])
   purchaseId    String
   itemType      StockItemType
-  rawMaterial   RawMaterial?    @relation(fields: [rawMaterialId], references: [id])
   rawMaterialId String?
-  variant       ProductVariant? @relation(fields: [variantId], references: [id])
   variantId     String?
   quantity      Decimal         @db.Decimal(14, 3)
   unitCost      Decimal         @db.Decimal(12, 2)
+  purchase      Purchase        @relation(fields: [purchaseId], references: [id])
+  rawMaterial   RawMaterial?    @relation(fields: [rawMaterialId], references: [id])
+  variant       ProductVariant? @relation(fields: [variantId], references: [id])
 
   @@index([purchaseId])
 }
 
-// ---------------------------------------------------------------------------
-//  Manufacturing
-// ---------------------------------------------------------------------------
-
 /// One production run: consume raw material via BOM, output finished variant.
 /// Produces PRODUCTION_CONSUME + PRODUCTION_OUTPUT ledger entries.
 model ProductionOrder {
-  id           String         @id @default(cuid())
-  variant      ProductVariant @relation(fields: [variantId], references: [id])
-  variantId    String
-  quantity     Decimal        @db.Decimal(14, 3) // units produced
-  notes        String?
-  createdAt    DateTime       @default(now())
-  // Raw-material consumption is recorded directly in StockLedger
-  // (PRODUCTION_CONSUME) and finished output as PRODUCTION_OUTPUT,
-  // both with refType="ProductionOrder" and refId=this.id.
+  id        String         @id @default(cuid())
+  variantId String
+  quantity  Decimal        @db.Decimal(14, 3)
+  notes     String?
+  createdAt DateTime       @default(now())
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([variantId])
 }
 
-// ---------------------------------------------------------------------------
-//  Sales: orders, lines (with editable price + discount tracking), payments
-// ---------------------------------------------------------------------------
-
 model Order {
-  id            String        @id @default(cuid())
-  orderNumber   String        @unique
-  channel       SalesChannel  // how it sold: online / POS / wholesale
-  branch        Branch        @relation(fields: [branchId], references: [id]) // WHERE it sold — label only
-  branchId      String
-
-  // Buyer (lightweight — full CRM is a separate future service)
-  customerName  String?
-  customerPhone String?
-  customerStateCode String?   // drives GST intra vs inter-state
-
-  // Fulfilment status only. Payment status is derived from Payment records and
-  // is deliberately independent — an order can be FULFILLED with a balance due.
-  status        OrderStatus   @default(DRAFT)
-
-  subtotal      Decimal       @db.Decimal(14, 2)
-  discountTotal Decimal       @default(0) @db.Decimal(14, 2)
-  taxTotal      Decimal       @default(0) @db.Decimal(14, 2)
-  grandTotal    Decimal       @db.Decimal(14, 2) // amount owed (set once, immutable)
-
+  id                String       @id @default(cuid())
+  orderNumber       String       @unique
+  channel           SalesChannel
+  branchId          String
+  customerName      String?
+  customerPhone     String?
+  customerStateCode String?
+  status            OrderStatus  @default(DRAFT)
+  subtotal          Decimal      @db.Decimal(14, 2)
+  discountTotal     Decimal      @default(0) @db.Decimal(14, 2)
+  taxTotal          Decimal      @default(0) @db.Decimal(14, 2)
+  grandTotal        Decimal      @db.Decimal(14, 2)
   /// Client-generated UUID for offline POS sync. Unique -> idempotent replay.
-  idempotencyKey String       @unique
+  idempotencyKey    String       @unique
   /// True if this order was first recorded offline and later synced.
-  syncedOffline  Boolean      @default(false)
-
-  createdBy   User?     @relation(fields: [createdById], references: [id])
-  createdById String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-
-  lines    OrderLine[]
-  payments Payment[]
-  invoice  Invoice?
-  returns  Return[]
+  syncedOffline     Boolean      @default(false)
+  createdById       String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  invoice           Invoice?
+  branch            Branch       @relation(fields: [branchId], references: [id])
+  createdBy         User?        @relation(fields: [createdById], references: [id])
+  lines             OrderLine[]
+  payments          Payment[]
+  returns           Return[]
 
   @@index([channel])
   @@index([branchId])
@@ -402,30 +267,25 @@ model Order {
 /// referencePrice = listed price at sale time; finalPrice = actually agreed.
 /// discountAmount + belowCost let us report bargaining and loss-making sales.
 model OrderLine {
-  id             String         @id @default(cuid())
-  order          Order          @relation(fields: [orderId], references: [id])
-  orderId        String
-  variant        ProductVariant @relation(fields: [variantId], references: [id])
-  variantId      String
-  quantity       Decimal        @db.Decimal(14, 3)
-
-  referencePrice Decimal        @db.Decimal(12, 2) // suggested price shown at scan
-  finalPrice     Decimal        @db.Decimal(12, 2) // editable agreed price (per unit)
-  costPriceSnapshot Decimal     @db.Decimal(12, 2) // captured for margin reporting
-  discountAmount Decimal        @default(0) @db.Decimal(12, 2) // (ref - final) * qty
-  belowCost      Boolean        @default(false)   // soft warning flag, not a block
-
-  // Who approved a below-list discount (audit requirement)
-  discountApprovedBy   User?    @relation("DiscountApprover", fields: [discountApprovedById], references: [id])
+  id                   String         @id @default(cuid())
+  orderId              String
+  variantId            String
+  quantity             Decimal        @db.Decimal(14, 3)
+  referencePrice       Decimal        @db.Decimal(12, 2)
+  finalPrice           Decimal        @db.Decimal(12, 2)
+  costPriceSnapshot    Decimal        @db.Decimal(12, 2)
+  discountAmount       Decimal        @default(0) @db.Decimal(12, 2)
+  belowCost            Boolean        @default(false)
   discountApprovedById String?
-
-  // GST split captured per line at sale time
-  hsnCode        String
-  taxRate        Decimal        @db.Decimal(5, 2) // e.g. 5.00
-  cgst           Decimal        @default(0) @db.Decimal(12, 2)
-  sgst           Decimal        @default(0) @db.Decimal(12, 2)
-  igst           Decimal        @default(0) @db.Decimal(12, 2)
-  lineTotal      Decimal        @db.Decimal(14, 2) // final*qty + tax
+  hsnCode              String
+  taxRate              Decimal        @db.Decimal(5, 2)
+  cgst                 Decimal        @default(0) @db.Decimal(12, 2)
+  sgst                 Decimal        @default(0) @db.Decimal(12, 2)
+  igst                 Decimal        @default(0) @db.Decimal(12, 2)
+  lineTotal            Decimal        @db.Decimal(14, 2)
+  discountApprovedBy   User?          @relation("DiscountApprover", fields: [discountApprovedById], references: [id])
+  order                Order          @relation(fields: [orderId], references: [id])
+  variant              ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([orderId])
   @@index([variantId])
@@ -433,42 +293,38 @@ model OrderLine {
 
 /// Multiple rows per order -> supports advance + balance payments.
 model Payment {
-  id        String        @id @default(cuid())
-  order     Order         @relation(fields: [orderId], references: [id])
-  orderId   String
-  amount    Decimal       @db.Decimal(14, 2)
-  method    PaymentMethod
-  reference String?       // UPI txn id / cheque no
-  receivedBy User?        @relation(fields: [receivedById], references: [id])
+  id           String        @id @default(cuid())
+  orderId      String
+  amount       Decimal       @db.Decimal(14, 2)
+  method       PaymentMethod
+  reference    String?
   receivedById String?
-  createdAt DateTime      @default(now())
+  createdAt    DateTime      @default(now())
+  order        Order         @relation(fields: [orderId], references: [id])
+  receivedBy   User?         @relation(fields: [receivedById], references: [id])
 
   @@index([orderId])
 }
 
-// ---------------------------------------------------------------------------
-//  Invoicing (GST)
-// ---------------------------------------------------------------------------
-
 model Invoice {
-  id           String       @id @default(cuid())
-  invoiceNumber String      @unique
-  order        Order        @relation(fields: [orderId], references: [id])
-  orderId      String       @unique
-  gstTreatment GstTreatment
+  id            String       @id @default(cuid())
+  invoiceNumber String       @unique
+  orderId       String       @unique
+  gstTreatment  GstTreatment
   /// False when GST was disabled for sales at the time of issue: the invoice is
   /// a "Bill of Supply" with zero tax. Captured per-invoice so historical
   /// invoices keep rendering correctly even if the GST toggle is later flipped.
-  gstApplicable Boolean     @default(true)
-  sellerGstin  String?
-  buyerGstin   String?
-  taxableValue Decimal      @db.Decimal(14, 2)
-  cgstTotal    Decimal      @default(0) @db.Decimal(14, 2)
-  sgstTotal    Decimal      @default(0) @db.Decimal(14, 2)
-  igstTotal    Decimal      @default(0) @db.Decimal(14, 2)
-  grandTotal   Decimal      @db.Decimal(14, 2)
-  pdfPath      String?      // rendered PDF location (set after the sale commits)
-  createdAt    DateTime     @default(now())
+  gstApplicable Boolean      @default(true)
+  sellerGstin   String?
+  buyerGstin    String?
+  taxableValue  Decimal      @db.Decimal(14, 2)
+  cgstTotal     Decimal      @default(0) @db.Decimal(14, 2)
+  sgstTotal     Decimal      @default(0) @db.Decimal(14, 2)
+  igstTotal     Decimal      @default(0) @db.Decimal(14, 2)
+  grandTotal    Decimal      @db.Decimal(14, 2)
+  pdfPath       String?
+  createdAt     DateTime     @default(now())
+  order         Order        @relation(fields: [orderId], references: [id])
 
   @@index([createdAt])
 }
@@ -477,7 +333,7 @@ model Invoice {
 /// Incremented under a row lock INSIDE the sale transaction, so a rolled-back
 /// sale releases its number (no gaps) and concurrent sales can't collide.
 model InvoiceCounter {
-  financialYear String @id // e.g. "2026-27"
+  financialYear String @id
   lastNumber    Int    @default(0)
 }
 
@@ -485,7 +341,7 @@ model InvoiceCounter {
 /// wide feed — not per-user, since there is a single owner account.
 model Notification {
   id        String   @id @default(cuid())
-  type      String   // "ONLINE_ORDER"
+  type      String
   title     String
   body      String
   metadata  Json?
@@ -495,49 +351,103 @@ model Notification {
   @@index([read, createdAt])
 }
 
-// ---------------------------------------------------------------------------
-//  Online cart stock reservation (temporary holds)
-// ---------------------------------------------------------------------------
-
 model Reservation {
-  id         String         @id @default(cuid())
-  variant    ProductVariant @relation(fields: [variantId], references: [id])
-  variantId  String
-  quantity   Decimal        @db.Decimal(14, 3)
-  cartId     String         // website cart / session reference
-  expiresAt  DateTime
-  released   Boolean        @default(false)
-  createdAt  DateTime       @default(now())
+  id        String         @id @default(cuid())
+  variantId String
+  quantity  Decimal        @db.Decimal(14, 3)
+  cartId    String
+  expiresAt DateTime
+  released  Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([cartId])
   @@index([expiresAt, released])
 }
 
-// ---------------------------------------------------------------------------
-//  Returns / exchanges (built, gated OFF by Setting returns_enabled)
-// ---------------------------------------------------------------------------
-
 model Return {
-  id        String       @id @default(cuid())
-  order     Order        @relation(fields: [orderId], references: [id])
-  orderId   String
-  status    ReturnStatus @default(REQUESTED)
-  reason    String?
-  refundAmount Decimal    @default(0) @db.Decimal(14, 2)
-  createdAt DateTime     @default(now())
-
-  lines ReturnLine[]
+  id           String       @id @default(cuid())
+  orderId      String
+  status       ReturnStatus @default(REQUESTED)
+  reason       String?
+  refundAmount Decimal      @default(0) @db.Decimal(14, 2)
+  createdAt    DateTime     @default(now())
+  order        Order        @relation(fields: [orderId], references: [id])
+  lines        ReturnLine[]
 
   @@index([orderId])
 }
 
 model ReturnLine {
   id        String  @id @default(cuid())
-  return    Return  @relation(fields: [returnId], references: [id])
   returnId  String
   variantId String
   quantity  Decimal @db.Decimal(14, 3)
-  restock   Boolean @default(true) // generate a RETURN_IN ledger entry?
+  restock   Boolean @default(true)
+  return    Return  @relation(fields: [returnId], references: [id])
 
   @@index([returnId])
+}
+
+enum Role {
+  OWNER
+  STAFF
+}
+
+/// A branch is a record-keeping LABEL only (a shop or the website). It owns
+/// NO stock — stock is one global pool per item. Orders reference a branch
+/// purely to say where the sale happened.
+enum BranchType {
+  PHYSICAL
+  ONLINE
+}
+
+/// What kind of thing a ledger movement applies to.
+enum StockItemType {
+  RAW_MATERIAL
+  VARIANT
+}
+
+/// Why a stock movement happened. Drives the append-only ledger.
+enum LedgerReason {
+  PURCHASE
+  PRODUCTION_CONSUME
+  PRODUCTION_OUTPUT
+  SALE
+  RESERVATION_HOLD
+  RESERVATION_RELEASE
+  RETURN_IN
+  ADJUSTMENT
+}
+
+enum SalesChannel {
+  ONLINE
+  POS
+  WHOLESALE
+}
+
+enum OrderStatus {
+  DRAFT
+  CONFIRMED
+  FULFILLED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CARD
+  BANK_TRANSFER
+}
+
+enum GstTreatment {
+  INTRA_STATE
+  INTER_STATE
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  COMPLETED
+  REJECTED
 }
